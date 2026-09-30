@@ -105,7 +105,7 @@ export async function completeConnect(deps: Deps, actor: Actor, params: { state:
       });
     // Syncs that failed only because access was revoked become due again.
     deps.db
-      .prepare("UPDATE calendar_sync SET next_attempt_at = ? WHERE status = 'failed' AND last_error_code = 'auth_revoked'")
+      .prepare("UPDATE calendar_sync SET next_attempt_at = ? WHERE status = 'failed' AND last_error_code IN ('auth_revoked', 'calendar_not_found', 'calendar_forbidden')")
       .run(nowIso);
   })();
   log("google.connected");
@@ -156,11 +156,12 @@ export async function getAccessToken(deps: Deps, opts: { forceRefresh?: boolean 
     } catch (e) {
       if (e instanceof GoogleError && e.kind === "auth") markNeedsReconnect(deps);
       throw e;
-    } finally {
-      inflight.delete(c.refresh_token_enc!);
     }
   })();
+  // Registered before it can settle, and cleared only after settling (even if it rejects synchronously).
   inflight.set(c.refresh_token_enc, p);
+  const clear = () => inflight.delete(c.refresh_token_enc!);
+  p.then(clear, clear);
   return p;
 }
 

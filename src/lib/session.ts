@@ -47,7 +47,13 @@ export async function requireRequesterUser(): Promise<User> {
   return u;
 }
 
-export async function clientKey(): Promise<string> {
-  const h = await headers();
-  return (h.get("x-forwarded-for")?.split(",")[0] ?? h.get("x-real-ip") ?? "local").trim();
+/**
+ * Client IP for rate limiting, or null when it can't be determined reliably. X-Forwarded-For is attacker-controlled
+ * unless a trusted reverse proxy appends to it, so it is only honoured with TRUST_PROXY=1, and then the LAST entry
+ * (the one our proxy added) is used rather than the first (which the client can set).
+ */
+export async function clientKey(): Promise<string | null> {
+  if (process.env.TRUST_PROXY !== "1") return null;
+  const parts = ((await headers()).get("x-forwarded-for") ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+  return parts.length ? parts[parts.length - 1] : null;
 }

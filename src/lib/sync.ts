@@ -98,7 +98,14 @@ export async function processSync(deps: Deps, requestId: string): Promise<SyncOu
   const req = deps.db
     .prepare("SELECT name, requested_date, status FROM requests WHERE id = ?")
     .get(requestId) as { name: string; requested_date: string; status: string };
-  if (req.status !== "accepted") throw new Error("sync row for non-accepted request"); // invariant, should be impossible
+  if (!req || req.status !== "accepted") {
+    // Invariant violation (should be impossible): fail this row for good instead of throwing with the lease held.
+    deps.db
+      .prepare("UPDATE calendar_sync SET status='failed', lease_until=NULL, next_attempt_at=NULL, last_error_code='rejected', last_error_message='request not accepted', updated_at=? WHERE request_id=?")
+      .run(nowIso, requestId);
+    log("sync.invariant", { request: requestId });
+    return "failed";
+  }
   const ev = buildEvent(row, req);
 
   try {
@@ -164,7 +171,11 @@ export async function runDueSyncs(deps: Deps, limit = 10): Promise<number> {
     .all({ now: nowIso, grace, limit }) as { request_id: string }[];
   let n = 0;
   for (const d of due) {
-    await processSync(deps, d.request_id);
+    try {
+      await processSync(deps, d.request_id);
+    } catch {
+      log("sync.unexpected", { request: d.request_id }); // one bad row must not starve the others
+    }
     n++;
   }
   return n;

@@ -105,11 +105,15 @@ Notes:
   `TOKEN_ENCRYPTION_KEY` (changing it means reconnecting Google).
 - Behind a proxy forward `Host`/`X-Forwarded-Host` and `X-Forwarded-For`; Next's server-action Origin check compares
   Origin to Host. If they differ, add the public host to `experimental.serverActions.allowedOrigins` in `next.config.ts`.
+- Set `TRUST_PROXY=1` only when a reverse proxy you control appends to `X-Forwarded-For`; it enables per-IP rate limits
+  (per-account login limits always apply). Mounted volumes must be writable by uid 1000 (`node`).
+- If you reconnect Google as a *different* account, already-accepted requests stay bound to the calendar chosen at approval
+  time; they will fail (visibly, retryable) unless the new account can write to that calendar.
 - Sign-up has no email verification (no email is sent, by design). Anyone can register as a requester.
 
 ## Verification status
 
-See the final report in the PR/conversation: automated tests use **mocked** Google responses. A real Google Calendar
-round-trip has **not** been tested (no credentials were available) — follow the OAuth setup above and do the manual
+Automated tests use **mocked** Google responses only. A real Google Calendar round-trip has **not** been tested (it needs
+your OAuth credentials) — treat it as a required manual acceptance step: follow the OAuth setup above and do the manual
 checklist: connect, pick a calendar, accept a request, see the all-day event on the right date; revoke access at
 https://myaccount.google.com/permissions and confirm the app shows the reconnect flow.

@@ -21,8 +21,9 @@ export interface AuthState {
 export async function loginAction(_: AuthState, fd: FormData): Promise<AuthState> {
   const email = str(fd, "email");
   const ip = await clientKey();
-  if (!rateLimit(`login:${ip}:${email.toLowerCase()}`, 8, 15 * 60_000) || !rateLimit(`login-ip:${ip}`, 40, 15 * 60_000))
-    return { error: "rate_limited" };
+  // The per-account bucket does not depend on any client-supplied header, so guessing is capped even when the IP is unknown.
+  if (!rateLimit(`login-acct:${email.trim().toLowerCase().slice(0, 254)}`, 10, 15 * 60_000)) return { error: "rate_limited" };
+  if (ip && !rateLimit(`login-ip:${ip}`, 40, 15 * 60_000)) return { error: "rate_limited" };
   const user = await authenticate(getDeps(), email, str(fd, "password"));
   if (!user) return { error: "bad_credentials" };
   await startSession(user.id);
@@ -30,7 +31,7 @@ export async function loginAction(_: AuthState, fd: FormData): Promise<AuthState
 }
 
 export async function registerAction(_: AuthState, fd: FormData): Promise<AuthState> {
-  if (!rateLimit(`register:${await clientKey()}`, 10, 60 * 60_000)) return { error: "rate_limited" };
+  if (!rateLimit(`register:${(await clientKey()) ?? "all"}`, 20, 60 * 60_000)) return { error: "rate_limited" };
   const res = await registerRequester(getDeps(), str(fd, "email"), str(fd, "password"));
   if (!res.ok) return { error: res.error };
   await startSession(res.user.id);
