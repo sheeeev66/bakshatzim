@@ -1,59 +1,54 @@
 import "server-only";
-import { cache } from "react";
-import { cookies, headers } from "next/headers";
-import { redirect } from "next/navigation";
-import { createSession, destroySession, userForSession, type User } from "./auth";
-import { getDeps } from "./deps";
-import { isProduction } from "./config";
+import { createHash, randomBytes } from "node:crypto";
+import { cookies } from "next/headers";
+import { db, must } from "./db";
 
-const COOKIE = "bk_session";
+export const SESSION_COOKIE = "bk_session";
+export const STATE_COOKIE = "bk_oauth_state";
+const SESSION_DAYS = 14;
 
-export const currentUser = cache(async (): Promise<User | null> => {
-  const store = await cookies();
-  return userForSession(getDeps(), store.get(COOKIE)?.value);
-});
+const hash = (token: string) => createHash("sha256").update(token).digest("hex");
 
-export async function startSession(userId: string): Promise<void> {
-  const { token, expires } = createSession(getDeps(), userId);
-  (await cookies()).set(COOKIE, token, {
+export function sessionCookieOptions(expires: Date) {
+  return {
     httpOnly: true,
-    sameSite: "lax",
-    secure: isProduction(),
+    sameSite: "lax" as const,
+    secure: process.env.NODE_ENV === "production",
     path: "/",
     expires,
-  });
+  };
 }
 
-export async function endSession(): Promise<void> {
+export async function createSession(refreshToken: string) {
+  const token = randomBytes(32).toString("base64url");
+  const expires = new Date(Date.now() + SESSION_DAYS * 86_400_000);
+  must(await db().from("sessions").delete().lt("expires_at", new Date().toISOString()));
+  must(
+    await db()
+      .from("sessions")
+      .insert({ token_hash: hash(token), refresh_token: refreshToken, expires_at: expires.toISOString() }),
+  );
+  return { token, expires };
+}
+
+/** The signed-in owner (with the Google refresh token for this login), or null. */
+export async function getOwner(): Promise<{ refreshToken: string } | null> {
+  const token = (await cookies()).get(SESSION_COOKIE)?.value;
+  if (!token) return null;
+  const row = must(
+    await db()
+      .from("sessions")
+      .select("refresh_token")
+      .eq("token_hash", hash(token))
+      .gt("expires_at", new Date().toISOString())
+      .maybeSingle(),
+  ) as { refresh_token: string } | null;
+  return row ? { refreshToken: row.refresh_token } : null;
+}
+
+export async function endSession() {
   const store = await cookies();
-  destroySession(getDeps(), store.get(COOKIE)?.value);
-  store.delete(COOKIE);
-}
-
-/** Server-side gates. Every page and action calls one of these; nothing relies on hidden UI. */
-export async function requireUser(): Promise<User> {
-  const u = await currentUser();
-  if (!u) redirect("/login");
-  return u;
-}
-export async function requireAdminUser(): Promise<User> {
-  const u = await requireUser();
-  if (u.role !== "admin") redirect("/my");
-  return u;
-}
-export async function requireRequesterUser(): Promise<User> {
-  const u = await requireUser();
-  if (u.role !== "requester") redirect("/admin");
-  return u;
-}
-
-/**
- * Client IP for rate limiting, or null when it can't be determined reliably. X-Forwarded-For is attacker-controlled
- * unless a trusted reverse proxy appends to it, so it is only honoured with TRUST_PROXY=1, and then the LAST entry
- * (the one our proxy added) is used rather than the first (which the client can set).
- */
-export async function clientKey(): Promise<string | null> {
-  if (process.env.TRUST_PROXY !== "1") return null;
-  const parts = ((await headers()).get("x-forwarded-for") ?? "").split(",").map((s) => s.trim()).filter(Boolean);
-  return parts.length ? parts[parts.length - 1] : null;
+  const token = store.get(SESSION_COOKIE)?.value;
+  if (token) must(await db().from("sessions").delete().eq("token_hash", hash(token)));
+  store.delete(SESSION_COOKIE);
 }

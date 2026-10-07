@@ -1,102 +1,224 @@
-import type { Metadata } from "next";
 import Link from "next/link";
-import { StatusBadge, SyncBadge } from "@/components/Badges";
-import { NoticeBanner } from "@/components/Notice";
-import { connectionStatus } from "@/lib/connection";
-import { formatDate, formatDateTime } from "@/lib/dates";
-import { getDeps } from "@/lib/deps";
-import { listAdminRequests, PAGE_SIZE, type RequestStatus } from "@/lib/requests";
-import { requireAdminUser } from "@/lib/session";
+import { addEvent, decide, deleteMany, logout, undo } from "@/app/actions";
+import { BulkBar } from "@/components/BulkBar";
+import { formatDate, today } from "@/lib/dates";
+import { accessToken, conflictCounts } from "@/lib/google";
+import {
+  LIST_LIMIT,
+  STATUSES,
+  acceptedDates,
+  countByStatus,
+  listRequests,
+  type Req,
+  type Status,
+} from "@/lib/requests";
+import { getOwner } from "@/lib/session";
 
-export const metadata: Metadata = { title: "ניהול בקשות" };
+const TAB_LABEL: Record<Status, string> = { pending: "ממתינות", accepted: "אושרו", declined: "נדחו" };
+const EMPTY: Record<Status, string> = {
+  pending: "אין בקשות ממתינות.",
+  accepted: "אין בקשות שאושרו.",
+  declined: "אין בקשות שנדחו.",
+};
 
-type SP = Promise<Record<string, string | string[] | undefined>>;
-const one = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v) ?? "";
+const NOTICES: Record<string, { tone: "ok" | "warn" | "err"; text: string }> = {
+  accepted: { tone: "ok", text: "הבקשה אושרה והאירוע נוסף ליומן." },
+  accepted_no_event: {
+    tone: "warn",
+    text: "הבקשה אושרה, אבל הוספת האירוע ליומן נכשלה. אפשר ללחוץ ״הוספה ליומן״ בלשונית ״אושרו״.",
+  },
+  declined: { tone: "ok", text: "הבקשה נדחתה." },
+  event_added: { tone: "ok", text: "האירוע נוסף ליומן." },
+  event_failed: { tone: "err", text: "הוספת האירוע ליומן נכשלה. נסו שוב, ואם זה חוזר התחברו מחדש." },
+  undone: { tone: "ok", text: "הבקשה הוחזרה להמתנה." },
+  undo_failed: { tone: "err", text: "מחיקת האירוע מהיומן נכשלה, ולכן הבקשה נשארה כמות שהיא. נסו שוב." },
+  deleted: { tone: "ok", text: "הבקשות שנבחרו נמחקו." },
+  none_selected: { tone: "warn", text: "לא נבחרו בקשות." },
+  stale: { tone: "warn", text: "הבקשה כבר טופלה או נמחקה. הרשימה רועננה." },
+  login_denied: { tone: "err", text: "ההתחברות בוטלה." },
+  login_failed: { tone: "err", text: "ההתחברות נכשלה. נסו שוב." },
+  not_owner: { tone: "err", text: "החשבון הזה אינו מורשה לנהל בקשות." },
+  no_calendar: { tone: "err", text: "לא ניתנה הרשאה ליומן Google. יש לאשר אותה כדי להתחבר." },
+};
 
-const TABS: { key: RequestStatus | "all"; label: string }[] = [
-  { key: "pending", label: "ממתינות" },
-  { key: "accepted", label: "אושרו" },
-  { key: "declined", label: "נדחו" },
-  { key: "all", label: "הכל" },
-];
+type Search = Promise<{ [key: string]: string | string[] | undefined }>;
+const one = (value: string | string[] | undefined) => (Array.isArray(value) ? value[0] : value) ?? "";
 
-export default async function Page({ searchParams }: { searchParams: SP }) {
-  const admin = await requireAdminUser();
-  const sp = await searchParams;
-  const deps = getDeps();
-  const status = (TABS.find((t) => t.key === one(sp.status))?.key ?? "pending") as RequestStatus | "all";
-  const q = one(sp.q), from = one(sp.from), to = one(sp.to);
-  const page = Math.max(1, Number(one(sp.page)) || 1);
-  const { rows, total, counts } = listAdminRequests(deps, admin, { status, q, from, to, page });
-  const conn = connectionStatus(deps);
-  const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+export default async function Admin({ searchParams }: { searchParams: Search }) {
+  const params = await searchParams;
+  const notice = NOTICES[one(params.n)];
+  const owner = await getOwner();
 
-  const href = (over: Record<string, string>) => {
-    const p = new URLSearchParams({ status, ...(q && { q }), ...(from && { from }), ...(to && { to }), ...over });
-    return `/admin?${p}`;
-  };
+  if (!owner) {
+    return (
+      <main className="page narrow">
+        <header className="top">
+          <h1>ניהול בקשות</h1>
+          <Link href="/" className="muted-link">
+            לטופס הבקשה
+          </Link>
+        </header>
+        {notice && (
+          <div className={`notice ${notice.tone}`} role="alert">
+            {notice.text}
+          </div>
+        )}
+        <section className="card stack">
+          <p>יש להתחבר עם חשבון Google של המנהל.</p>
+          {/* A plain link, not next/link: this must be a full navigation to the Google redirect. */}
+          <a className="btn primary" href="/api/auth/google">
+            התחברות עם Google
+          </a>
+        </section>
+      </main>
+    );
+  }
+
+  const status = (STATUSES as readonly string[]).includes(one(params.status)) ? (one(params.status) as Status) : "pending";
+  const search = one(params.q).trim().slice(0, 100);
+  const back = `/admin?${new URLSearchParams({ status, ...(search && { q: search }) })}`;
+
+  const [counts, rows] = await Promise.all([countByStatus(), listRequests(status, search)]);
+
+  // Warnings are advisory only: accepting is always allowed.
+  let taken = new Set<string>();
+  let conflicts = new Map<string, number>();
+  let conflictCheckFailed = false;
+  if (status === "pending") {
+    const dates = [...new Set(rows.map((r) => r.date))];
+    taken = await acceptedDates(dates);
+    const upcoming = dates.filter((d) => d >= today());
+    if (upcoming.length) {
+      try {
+        conflicts = await conflictCounts(await accessToken(owner.refreshToken), upcoming);
+      } catch (error) {
+        console.error("Calendar conflict check failed", error);
+        conflictCheckFailed = true;
+      }
+    }
+  }
+
+  const tabHref = (s: Status) => `/admin?${new URLSearchParams({ status: s, ...(search && { q: search }) })}`;
 
   return (
-    <>
-      <h1>ניהול בקשות</h1>
-      <NoticeBanner code={one(sp.n)} />
-      {conn.state !== "ready" && (
-        <div className="notice notice-warning" role="status">
-          {conn.state === "needs_reconnect"
-            ? "הגישה ל-Google בוטלה או פגה. יש לחבר מחדש כדי לאשר בקשות."
-            : conn.state === "no_calendar"
-              ? "לא נבחר יומן יעד. יש לבחור יומן כדי לאשר בקשות."
-              : "Google Calendar אינו מחובר. ניתן לדחות בקשות, אך לא לאשר אותן."}{" "}
-          <Link href="/admin/settings">להגדרות יומן</Link>
+    <main className="page">
+      <header className="top">
+        <h1>ניהול בקשות</h1>
+        <form action={logout}>
+          <button className="btn quiet">התנתקות</button>
+        </form>
+      </header>
+
+      {notice && (
+        <div className={`notice ${notice.tone}`} role="status">
+          {notice.text}
         </div>
       )}
-      <nav aria-label="סינון לפי סטטוס" className="tabs">
-        {TABS.map((t) => {
-          const n = t.key === "all" ? counts.pending + counts.accepted + counts.declined : counts[t.key];
-          return (
-            <Link key={t.key} href={href({ status: t.key, page: "1" })} aria-current={t.key === status ? "page" : undefined}>
-              {t.label} <span className="count">{n}</span>
-            </Link>
-          );
-        })}
+      {conflictCheckFailed && (
+        <div className="notice warn" role="status">
+          לא הצלחנו לבדוק התנגשויות ביומן. אפשר להמשיך, אבל כדאי להציץ ביומן.
+        </div>
+      )}
+
+      <nav className="tabs" aria-label="סטטוס בקשות">
+        {STATUSES.map((s) => (
+          <Link key={s} href={tabHref(s)} aria-current={s === status ? "page" : undefined} className="tab">
+            {TAB_LABEL[s]} <span className="count">{counts[s]}</span>
+          </Link>
+        ))}
       </nav>
-      <form method="get" className="card filters" role="search">
+
+      <form className="search" action="/admin" role="search">
         <input type="hidden" name="status" value={status} />
-        <div className="field"><label htmlFor="q">חיפוש לפי שם</label><input id="q" name="q" defaultValue={q} maxLength={100} /></div>
-        <div className="field"><label htmlFor="from">מתאריך</label><input id="from" name="from" type="date" defaultValue={from} /></div>
-        <div className="field"><label htmlFor="to">עד תאריך</label><input id="to" name="to" type="date" defaultValue={to} /></div>
-        <div className="actions"><button className="btn" type="submit">סינון</button><Link className="btn btn-secondary" href={`/admin?status=${status}`}>ניקוי</Link></div>
+        <label className="sr-only" htmlFor="q">
+          חיפוש לפי שם
+        </label>
+        <input id="q" name="q" type="search" defaultValue={search} placeholder="חיפוש לפי שם" maxLength={100} />
+        <button className="btn">חיפוש</button>
+        {search && (
+          <Link href={`/admin?status=${status}`} className="btn quiet">
+            ניקוי
+          </Link>
+        )}
       </form>
 
       {rows.length === 0 ? (
-        <div className="card empty"><p>לא נמצאו בקשות.</p></div>
+        <p className="empty">{search ? "לא נמצאו בקשות עם השם הזה." : EMPTY[status]}</p>
       ) : (
-        <div className="table-wrap">
-          <table className="table">
-            <caption className="sr-only">רשימת בקשות</caption>
-            <thead><tr><th scope="col">שם</th><th scope="col">תאריך מבוקש</th><th scope="col">סיבה</th><th scope="col">נשלחה</th><th scope="col">סטטוס</th><th scope="col"><span className="sr-only">פעולות</span></th></tr></thead>
-            <tbody>
-              {rows.map((r) => (
-                <tr key={r.id} className={r.status === "pending" ? "row-pending" : undefined}>
-                  <th scope="row" data-label="שם">{r.name}</th>
-                  <td data-label="תאריך מבוקש">{formatDate(r.requested_date)}</td>
-                  <td data-label="סיבה" className="reason-cell">{r.reason}</td>
-                  <td data-label="נשלחה">{formatDateTime(r.created_at)}</td>
-                  <td data-label="סטטוס"><span className="badges"><StatusBadge status={r.status} /><SyncBadge status={r.sync_status} /></span></td>
-                  <td><Link className="btn btn-small" href={`/admin/requests/${r.id}`} aria-label={`פרטים וטיפול: ${r.name}`}>{r.status === "pending" ? "טיפול" : "פרטים"}</Link></td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <>
+          <form id="bulk" action={deleteMany}>
+            <input type="hidden" name="back" value={back} />
+          </form>
+          <BulkBar formId="bulk" />
+          {rows.length >= LIST_LIMIT && (
+            <div className="notice warn">מוצגות {LIST_LIMIT} הבקשות הראשונות בלבד. אפשר למחוק ישנות כדי לראות עוד.</div>
+          )}
+          <ul className="list">
+            {rows.map((r) => (
+              <Card key={r.id} r={r} back={back} duplicate={taken.has(r.date)} conflict={conflicts.get(r.date) ?? 0} />
+            ))}
+          </ul>
+        </>
       )}
-      {pages > 1 && (
-        <nav className="pager" aria-label="עימוד">
-          {page > 1 && <Link href={href({ page: String(page - 1) })}>הקודם</Link>}
-          <span>עמוד {page} מתוך {pages}</span>
-          {page < pages && <Link href={href({ page: String(page + 1) })}>הבא</Link>}
-        </nav>
-      )}
+    </main>
+  );
+}
+
+function Card({ r, back, duplicate, conflict }: { r: Req; back: string; duplicate: boolean; conflict: number }) {
+  const hidden = (
+    <>
+      <input type="hidden" name="id" value={r.id} />
+      <input type="hidden" name="back" value={back} />
     </>
+  );
+  return (
+    <li className="card request">
+      <div className="head">
+        <label className="check">
+          <input type="checkbox" name="ids" value={r.id} form="bulk" />
+          <span className="sr-only">בחירת הבקשה של {r.name}</span>
+        </label>
+        <h2>{r.name}</h2>
+        <span className={`badge ${r.status}`}>{TAB_LABEL[r.status]}</span>
+      </div>
+      <p className="date">{formatDate(r.date)}</p>
+      <p className="reason">{r.reason}</p>
+
+      {duplicate && <p className="flag">כבר אושרה בקשה אחרת לתאריך הזה.</p>}
+      {conflict > 0 && (
+        <p className="flag">{conflict === 1 ? "יש אירוע אחד ביומן" : `יש ${conflict} אירועים ביומן`} בתאריך הזה.</p>
+      )}
+      {r.status === "accepted" && !r.event_added && <p className="flag">האירוע עדיין לא נוסף ליומן.</p>}
+      {r.status === "accepted" && r.event_added && <p className="ok-line">נוסף ליומן ✓</p>}
+
+      <div className="actions">
+        {r.status === "pending" && (
+          <>
+            <form action={decide}>
+              {hidden}
+              <input type="hidden" name="decision" value="accept" />
+              <button className="btn primary">אישור</button>
+            </form>
+            <form action={decide}>
+              {hidden}
+              <input type="hidden" name="decision" value="decline" />
+              <button className="btn">דחייה</button>
+            </form>
+          </>
+        )}
+        {r.status === "accepted" && !r.event_added && (
+          <form action={addEvent}>
+            {hidden}
+            <button className="btn primary">הוספה ליומן</button>
+          </form>
+        )}
+        {r.status !== "pending" && (
+          <form action={undo}>
+            {hidden}
+            <button className="btn quiet">החזרה להמתנה</button>
+          </form>
+        )}
+      </div>
+    </li>
   );
 }

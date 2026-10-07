@@ -1,90 +1,51 @@
 "use client";
-import Link from "next/link";
-import { useActionState, useEffect, useRef, useState } from "react";
-import { submitRequestAction, type SubmitState } from "@/app/actions";
-import { LIMITS, validateRequestInput, type FieldErrors } from "@/lib/validation";
-import { SubmitButton } from "./SubmitButton";
 
-const SERVER_MESSAGES: Record<string, string> = {
-  rate_limited: "נשלחו יותר מדי בקשות. יש להמתין ולנסות שוב מאוחר יותר.",
-  invalid: "הקלט אינו תקין. יש לרענן את העמוד ולנסות שוב.",
-};
+import { useActionState } from "react";
+import { submitRequest, type FormState } from "@/app/actions";
+import { LIMITS } from "@/lib/validate";
 
-export function RequestForm({ today, initialKey }: { today: string; initialKey: string }) {
-  const [state, action] = useActionState<SubmitState, FormData>(submitRequestAction, { status: "idle" });
-  const [key, setKey] = useState(initialKey);
-  const [clientErrors, setClientErrors] = useState<FieldErrors>({});
-  const formRef = useRef<HTMLFormElement>(null);
-  const live = useRef<HTMLDivElement>(null);
+const initial: FormState = { status: "idle" };
 
-  // A successful submission gets a fresh key (so the next request is a new one); failures keep it,
-  // so a retry of the same submission can never create a second request.
-  useEffect(() => {
-    if (state.status === "success") {
-      formRef.current?.reset();
-      setKey(crypto.randomUUID());
-      live.current?.focus();
-    }
-  }, [state]);
+export function RequestForm({ min, max }: { min: string; max: string }) {
+  const [state, action, pending] = useActionState(submitRequest, initial);
 
-  const errors = { ...state.errors, ...clientErrors };
-  const v = state.values;
-
-  return (
-    <>
-      <div ref={live} tabIndex={-1} aria-live="polite" className="live">
-        {state.status === "success" && (
-          <div className="notice notice-success" role="status">
-            הבקשה נשלחה וממתינה לאישור. <Link href="/my">לצפייה בהבקשות שלי</Link>
-          </div>
-        )}
-        {state.status === "error" && state.message && (
-          <div className="notice notice-error" role="alert">
-            {SERVER_MESSAGES[state.message] ?? "אירעה שגיאה. יש לנסות שוב."}
-          </div>
-        )}
+  if (state.status === "ok") {
+    return (
+      <div className="notice ok" role="status">
+        <strong>הבקשה נשלחה לאישור.</strong> תודה!
       </div>
-      <form
-        ref={formRef}
-        action={action}
-        noValidate
-        className="card form"
-        onSubmit={(e) => {
-          const fd = new FormData(e.currentTarget);
-          const r = validateRequestInput({ name: fd.get("name"), date: fd.get("date"), reason: fd.get("reason") }, today);
-          if (!r.ok) {
-            e.preventDefault();
-            setClientErrors(r.errors);
-            const first = Object.keys(r.errors)[0];
-            (e.currentTarget.elements.namedItem(first === "date" ? "date" : first) as HTMLElement | null)?.focus();
-          } else setClientErrors({});
-        }}
-      >
-        <input type="hidden" name="key" value={key} />
-        <Field id="name" label="שם" error={errors.name}>
-          <input id="name" name="name" type="text" maxLength={LIMITS.name} required defaultValue={v?.name} autoComplete="name"
-            aria-invalid={!!errors.name} aria-describedby={errors.name ? "name-err" : undefined} />
-        </Field>
-        <Field id="date" label="תאריך" error={errors.date}>
-          <input id="date" name="date" type="date" min={today} required defaultValue={v?.date}
-            aria-invalid={!!errors.date} aria-describedby={errors.date ? "date-err" : undefined} />
-        </Field>
-        <Field id="reason" label="סיבה" error={errors.reason}>
-          <textarea id="reason" name="reason" rows={5} maxLength={LIMITS.reason} required defaultValue={v?.reason}
-            aria-invalid={!!errors.reason} aria-describedby={errors.reason ? "reason-err" : undefined} />
-        </Field>
-        <SubmitButton pendingText="שולח…">שליחת בקשה</SubmitButton>
-      </form>
-    </>
-  );
-}
+    );
+  }
 
-function Field({ id, label, error, children }: { id: string; label: string; error?: string; children: React.ReactNode }) {
   return (
-    <div className="field">
-      <label htmlFor={id}>{label} <span aria-hidden="true" className="req">*</span></label>
-      {children}
-      {error && <p id={`${id}-err`} className="field-error">{error}</p>}
-    </div>
+    <form action={action} className="stack">
+      {state.status === "error" && (
+        <div className="notice err" role="alert">
+          {state.message}
+        </div>
+      )}
+      <label className="field">
+        <span>שם</span>
+        <input name="name" required maxLength={LIMITS.name} defaultValue={state.values?.name} autoComplete="name" />
+      </label>
+      <label className="field">
+        <span>תאריך</span>
+        <input type="date" name="date" required min={min} max={max} defaultValue={state.values?.date} />
+      </label>
+      <label className="field">
+        <span>סיבה</span>
+        <textarea name="reason" required rows={5} maxLength={LIMITS.reason} defaultValue={state.values?.reason} />
+      </label>
+      {/* Honeypot: hidden from people, tempting to bots. */}
+      <div className="trap" aria-hidden="true">
+        <label>
+          אל תמלאו שדה זה
+          <input name="website" tabIndex={-1} autoComplete="off" />
+        </label>
+      </div>
+      <button className="btn primary" disabled={pending}>
+        {pending ? "שולח…" : "שליחת בקשה"}
+      </button>
+    </form>
   );
 }

@@ -1,48 +1,18 @@
-import type { Metadata } from "next";
-import Link from "next/link";
-import { logoutAction } from "./actions";
-import { getDeps } from "@/lib/deps";
-import { pendingCount } from "@/lib/requests";
-import { currentUser } from "@/lib/session";
+import type { Metadata, Viewport } from "next";
+import type { ReactNode } from "react";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: { default: "בקש״צ", template: "%s · בקש״צ" },
-  description: "ניהול בקשות בקש״צ",
+  title: "בקש״צ",
+  description: "בקשות בקש״צ: שליחה, אישור ודחייה",
 };
 
-export const dynamic = "force-dynamic";
+export const viewport: Viewport = { width: "device-width", initialScale: 1 };
 
-export default async function RootLayout({ children }: { children: React.ReactNode }) {
-  const user = await currentUser();
-  const pending = user?.role === "admin" ? pendingCount(getDeps()) : 0;
+export default function RootLayout({ children }: { children: ReactNode }) {
   return (
     <html lang="he" dir="rtl">
-      <body>
-        <a href="#main" className="skip">דילוג לתוכן</a>
-        <header className="top">
-          <div className="top-inner">
-            <Link href="/" className="brand">בקש״צ</Link>
-            {user && (
-              <nav aria-label="ניווט ראשי" className="nav">
-                {user.role === "admin" ? (
-                  <>
-                    <Link href="/admin">ניהול בקשות{pending > 0 && <span className="count" aria-label={`${pending} ממתינות`}>{pending}</span>}</Link>
-                    <Link href="/admin/settings">הגדרות יומן</Link>
-                  </>
-                ) : (
-                  <>
-                    <Link href="/new">בקשה חדשה</Link>
-                    <Link href="/my">הבקשות שלי</Link>
-                  </>
-                )}
-                <form action={logoutAction}><button className="linklike" type="submit">התנתקות</button></form>
-              </nav>
-            )}
-          </div>
-        </header>
-        <main id="main" className="wrap">{children}</main>
-      </body>
+      <body>{children}</body>
     </html>
   );
 }
