@@ -1,203 +1,103 @@
-import { newId } from "./db";
-import { todayInJerusalem, isValidDateString } from "./dates";
-import { AppError, requireAdmin, type Actor, type Deps } from "./deps";
-import { isCalendarReady, getConnection } from "./connection";
-import { eventIdFor } from "./sync";
-import { log } from "./log";
-import { LIMITS, normalizeText, validateRequestInput, type FieldErrors } from "./validation";
+import "server-only";
+import { db, must } from "./db";
+import type { RequestInput } from "./validate";
 
-export type RequestStatus = "pending" | "accepted" | "declined";
-export type SyncStatus = "pending" | "synced" | "failed";
+export const STATUSES = ["pending", "accepted", "declined"] as const;
+export type Status = (typeof STATUSES)[number];
 
-export interface RequestView {
+export type Req = {
   id: string;
   name: string;
-  requested_date: string;
+  date: string;
   reason: string;
-  status: RequestStatus;
+  status: Status;
+  event_added: boolean;
   created_at: string;
-  reviewed_at: string | null;
-  decline_reason: string | null;
-  sync_status: SyncStatus | null; // null = not applicable
-  requester_email?: string;
-  reviewer_email?: string | null;
-  sync_error_code?: string | null;
-  sync_attempts?: number | null;
-  sync_next_attempt_at?: string | null;
-  calendar_summary?: string | null;
+};
+
+export const LIST_LIMIT = 1000;
+const COLUMNS = "id, name, date, reason, status, event_added, created_at";
+
+export async function createRequest(input: RequestInput, ipHash: string | null) {
+  must(await db().from("requests").insert({ ...input, ip_hash: ipHash }));
 }
 
-const SELECT = `
-  SELECT r.id, r.name, r.requested_date, r.reason, r.status, r.created_at, r.reviewed_at, r.decline_reason,
-         s.status AS sync_status, s.last_error_code AS sync_error_code, s.attempts AS sync_attempts,
-         s.next_attempt_at AS sync_next_attempt_at, s.calendar_summary AS calendar_summary,
-         u.email AS requester_email, rv.email AS reviewer_email
-  FROM requests r
-  JOIN users u ON u.id = r.user_id
-  LEFT JOIN users rv ON rv.id = r.reviewed_by
-  LEFT JOIN calendar_sync s ON s.request_id = r.id`;
-
-const KEY_RE = /^[A-Za-z0-9_-]{16,64}$/;
-
-export type SubmitResult =
-  | { ok: true; id: string; duplicate: boolean }
-  | { ok: false; errors: FieldErrors };
-
-export function submitRequest(
-  deps: Deps,
-  actor: Actor,
-  raw: { name?: unknown; date?: unknown; reason?: unknown },
-  submissionKey: string,
-): SubmitResult {
-  if (actor.role !== "requester") throw new AppError("forbidden");
-  if (!KEY_RE.test(submissionKey)) throw new AppError("invalid", "bad submission key");
-  const v = validateRequestInput(raw, todayInJerusalem(deps.now()));
-  if (!v.ok) return v;
-
-  const id = newId();
-  const res = deps.db
-    .prepare(
-      `INSERT INTO requests (id, user_id, submission_key, name, requested_date, reason, status, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)
-       ON CONFLICT (user_id, submission_key) DO NOTHING`,
-    )
-    .run(id, actor.id, submissionKey, v.value.name, v.value.date, v.value.reason, deps.now().toISOString());
-  if (res.changes === 1) {
-    log("request.submitted", { request: id });
-    return { ok: true, id, duplicate: false };
-  }
-  const existing = deps.db
-    .prepare("SELECT id FROM requests WHERE user_id = ? AND submission_key = ?")
-    .get(actor.id, submissionKey) as { id: string };
-  return { ok: true, id: existing.id, duplicate: true };
+export async function countFromIpSince(ipHash: string, sinceIso: string): Promise<number> {
+  const { count, error } = await db()
+    .from("requests")
+    .select("id", { count: "exact", head: true })
+    .eq("ip_hash", ipHash)
+    .gte("created_at", sinceIso);
+  if (error) throw new Error(`Database error: ${error.message}`);
+  return count ?? 0;
 }
 
-export function listOwnRequests(deps: Deps, actor: Actor): RequestView[] {
-  const rows = deps.db
-    .prepare(`${SELECT} WHERE r.user_id = ? ORDER BY r.created_at DESC, r.id LIMIT 200`)
-    .all(actor.id) as RequestView[];
-  return rows.map(publicView);
+export async function countByStatus(): Promise<Record<Status, number>> {
+  const counts = await Promise.all(
+    STATUSES.map(async (status) => {
+      const { count, error } = await db()
+        .from("requests")
+        .select("id", { count: "exact", head: true })
+        .eq("status", status);
+      if (error) throw new Error(`Database error: ${error.message}`);
+      return count ?? 0;
+    }),
+  );
+  return { pending: counts[0], accepted: counts[1], declined: counts[2] };
 }
 
-/** Ownership is enforced in the query. Non-owners get null (indistinguishable from "does not exist"). */
-export function getOwnRequest(deps: Deps, actor: Actor, id: string): RequestView | null {
-  const row = deps.db.prepare(`${SELECT} WHERE r.id = ? AND r.user_id = ?`).get(id, actor.id) as RequestView | undefined;
-  return row ? publicView(row) : null;
+/** Escape LIKE wildcards so a search for "100%" or "a_b" matches literally. */
+export function likePattern(search: string): string {
+  return `%${search.replace(/[\\%_]/g, "\\$&")}%`;
 }
 
-// Requesters see decisions and calendar confirmation, not internals (errors, attempts, other users' emails).
-function publicView(r: RequestView): RequestView {
-  return {
-    id: r.id,
-    name: r.name,
-    requested_date: r.requested_date,
-    reason: r.reason,
-    status: r.status,
-    created_at: r.created_at,
-    reviewed_at: r.reviewed_at,
-    decline_reason: r.decline_reason,
-    sync_status: r.sync_status,
-  };
+export async function listRequests(status: Status, search: string): Promise<Req[]> {
+  let query = db().from("requests").select(COLUMNS).eq("status", status);
+  if (search) query = query.ilike("name", likePattern(search));
+  const rows = must(
+    await query
+      .order("date", { ascending: status === "pending" })
+      .order("created_at", { ascending: true })
+      .limit(LIST_LIMIT),
+  );
+  return rows as unknown as Req[];
 }
 
-export interface AdminFilter {
-  status?: RequestStatus | "all";
-  from?: string;
-  to?: string;
-  q?: string;
-  page?: number;
-}
-export const PAGE_SIZE = 25;
-
-export function listAdminRequests(deps: Deps, actor: Actor, f: AdminFilter): { rows: RequestView[]; total: number; counts: Record<RequestStatus, number> } {
-  requireAdmin(actor);
-  const where: string[] = [];
-  const p: Record<string, string | number> = {};
-  if (f.status && f.status !== "all") {
-    where.push("r.status = @status");
-    p.status = f.status;
-  }
-  if (f.from && isValidDateString(f.from)) {
-    where.push("r.requested_date >= @from");
-    p.from = f.from;
-  }
-  if (f.to && isValidDateString(f.to)) {
-    where.push("r.requested_date <= @to");
-    p.to = f.to;
-  }
-  const q = normalizeText(f.q).slice(0, LIMITS.name);
-  if (q) {
-    where.push("r.name LIKE @q ESCAPE '\\'");
-    p.q = `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
-  }
-  const w = where.length ? `WHERE ${where.join(" AND ")}` : "";
-  const total = (deps.db.prepare(`SELECT COUNT(*) AS n FROM requests r ${w}`).get(p) as { n: number }).n;
-  const page = Math.max(1, Math.floor(f.page ?? 1));
-  const rows = deps.db
-    .prepare(
-      `${SELECT} ${w}
-       ORDER BY (r.status = 'pending') DESC, (CASE WHEN r.status = 'pending' THEN r.requested_date END) ASC, r.created_at DESC, r.id
-       LIMIT @limit OFFSET @offset`,
-    )
-    .all({ ...p, limit: PAGE_SIZE, offset: (page - 1) * PAGE_SIZE }) as RequestView[];
-  const counts = { pending: 0, accepted: 0, declined: 0 } as Record<RequestStatus, number>;
-  for (const c of deps.db.prepare("SELECT status, COUNT(*) AS n FROM requests GROUP BY status").all() as { status: RequestStatus; n: number }[]) counts[c.status] = c.n;
-  return { rows, total, counts };
+export async function getRequest(id: string): Promise<Req | null> {
+  const row = must(await db().from("requests").select(COLUMNS).eq("id", id).maybeSingle());
+  return row as unknown as Req | null;
 }
 
-export function getAdminRequest(deps: Deps, actor: Actor, id: string): RequestView | null {
-  requireAdmin(actor);
-  return (deps.db.prepare(`${SELECT} WHERE r.id = ?`).get(id) as RequestView | undefined) ?? null;
+export async function acceptedDates(dates: string[]): Promise<Set<string>> {
+  if (dates.length === 0) return new Set();
+  const rows = must(
+    await db().from("requests").select("date").eq("status", "accepted").in("date", dates),
+  );
+  return new Set((rows as unknown as { date: string }[]).map((r) => r.date));
 }
 
 /**
- * Atomically Pending -> Accepted and enqueue the durable sync task in the same transaction.
- * The conditional UPDATE is the concurrency guard: only one caller can ever win.
+ * Moves a request to `to`, but only if it is currently in one of `from`
+ * (so double clicks and stale pages cannot apply a decision twice).
+ * Returns the updated row, or null if it was not in an allowed state.
  */
-export function acceptRequest(deps: Deps, actor: Actor, id: string): { syncId: string } {
-  requireAdmin(actor);
-  const tx = deps.db.transaction(() => {
-    const conn = getConnection(deps);
-    if (!conn || conn.status !== "connected" || !conn.calendar_id || !isCalendarReady(deps)) {
-      throw new AppError("calendar_not_ready");
-    }
-    const nowIso = deps.now().toISOString();
-    const res = deps.db
-      .prepare("UPDATE requests SET status='accepted', reviewed_by=?, reviewed_at=? WHERE id=? AND status='pending'")
-      .run(actor.id, nowIso, id);
-    if (res.changes === 0) {
-      const exists = deps.db.prepare("SELECT 1 FROM requests WHERE id = ?").get(id);
-      throw new AppError(exists ? "already_processed" : "not_found");
-    }
-    deps.db
-      .prepare(
-        `INSERT INTO calendar_sync (request_id, calendar_id, calendar_summary, event_id, status, created_at, updated_at)
-         VALUES (?, ?, ?, ?, 'pending', ?, ?)`,
-      )
-      .run(id, conn.calendar_id, conn.calendar_summary, eventIdFor(id), nowIso, nowIso);
-    return { syncId: id };
-  });
-  const out = tx.immediate();
-  log("request.accepted", { request: id });
-  return out;
+export async function transition(id: string, from: Status[], to: Status): Promise<Req | null> {
+  const rows = must(
+    await db()
+      .from("requests")
+      .update({ status: to, event_added: false })
+      .eq("id", id)
+      .in("status", from)
+      .select(COLUMNS),
+  );
+  return ((rows as unknown as Req[])[0] ?? null) as Req | null;
 }
 
-export function declineRequest(deps: Deps, actor: Actor, id: string, explanation?: string): void {
-  requireAdmin(actor);
-  const note = normalizeText(explanation);
-  if (note.length > LIMITS.declineReason) throw new AppError("invalid", "explanation too long");
-  const res = deps.db
-    .prepare(
-      "UPDATE requests SET status='declined', reviewed_by=?, reviewed_at=?, decline_reason=? WHERE id=? AND status='pending'",
-    )
-    .run(actor.id, deps.now().toISOString(), note || null, id);
-  if (res.changes === 0) {
-    const exists = deps.db.prepare("SELECT 1 FROM requests WHERE id = ?").get(id);
-    throw new AppError(exists ? "already_processed" : "not_found");
-  }
-  log("request.declined", { request: id });
+export async function markEventAdded(id: string) {
+  must(await db().from("requests").update({ event_added: true }).eq("id", id).eq("status", "accepted"));
 }
 
-export function pendingCount(deps: Deps): number {
-  return (deps.db.prepare("SELECT COUNT(*) AS n FROM requests WHERE status='pending'").get() as { n: number }).n;
+export async function removeRequests(ids: string[]): Promise<number> {
+  const rows = must(await db().from("requests").delete().in("id", ids).select("id"));
+  return (rows as unknown as unknown[]).length;
 }

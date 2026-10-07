@@ -1,150 +1,161 @@
 "use server";
+
+import { createHash } from "node:crypto";
+import { headers } from "next/headers";
 import { redirect } from "next/navigation";
-import { authenticate, registerRequester } from "@/lib/auth";
-import { disconnect, selectCalendar, startConnect } from "@/lib/connection";
-import { AppError, getDeps } from "@/lib/deps";
-import { GoogleError } from "@/lib/google/types";
-import { log } from "@/lib/log";
-import { rateLimit } from "@/lib/ratelimit";
-import { acceptRequest, declineRequest, submitRequest } from "@/lib/requests";
-import { clientKey, endSession, requireAdminUser, requireRequesterUser, startSession } from "@/lib/session";
-import { processSync, retrySync } from "@/lib/sync";
-import type { FieldErrors } from "@/lib/validation";
+import { accessToken, deleteEvent, eventId, insertEvent } from "@/lib/google";
+import { env } from "@/lib/env";
+import {
+  countByStatus,
+  countFromIpSince,
+  createRequest,
+  getRequest,
+  markEventAdded,
+  removeRequests,
+  transition,
+  type Req,
+} from "@/lib/requests";
+import { endSession, getOwner } from "@/lib/session";
+import { parseRequest } from "@/lib/validate";
 
-const str = (fd: FormData, k: string) => (typeof fd.get(k) === "string" ? (fd.get(k) as string) : "");
+const MAX_PER_IP_PER_HOUR = 5;
+const MAX_PENDING = 500;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-// ---------- auth ----------
-export interface AuthState {
-  error?: string;
-}
-
-export async function loginAction(_: AuthState, fd: FormData): Promise<AuthState> {
-  const email = str(fd, "email");
-  const ip = await clientKey();
-  // The per-account bucket does not depend on any client-supplied header, so guessing is capped even when the IP is unknown.
-  if (!rateLimit(`login-acct:${email.trim().toLowerCase().slice(0, 254)}`, 10, 15 * 60_000)) return { error: "rate_limited" };
-  if (ip && !rateLimit(`login-ip:${ip}`, 40, 15 * 60_000)) return { error: "rate_limited" };
-  const user = await authenticate(getDeps(), email, str(fd, "password"));
-  if (!user) return { error: "bad_credentials" };
-  await startSession(user.id);
-  redirect(user.role === "admin" ? "/admin" : "/new");
-}
-
-export async function registerAction(_: AuthState, fd: FormData): Promise<AuthState> {
-  if (!rateLimit(`register:${(await clientKey()) ?? "all"}`, 20, 60 * 60_000)) return { error: "rate_limited" };
-  const res = await registerRequester(getDeps(), str(fd, "email"), str(fd, "password"));
-  if (!res.ok) return { error: res.error };
-  await startSession(res.user.id);
-  redirect("/new");
-}
-
-export async function logoutAction() {
-  await endSession();
-  redirect("/login");
-}
-
-// ---------- submission ----------
-export interface SubmitState {
-  status: "idle" | "success" | "error";
-  errors?: FieldErrors;
+export type FormState = {
+  status: "idle" | "ok" | "error";
   message?: string;
   values?: { name: string; date: string; reason: string };
+};
+
+async function clientIpHash(): Promise<string | null> {
+  const list = await headers();
+  const ip = (list.get("x-forwarded-for")?.split(",")[0] ?? list.get("x-real-ip") ?? "").trim();
+  if (!ip) return null;
+  // The service-role key doubles as a pepper, so stored hashes cannot be brute-forced offline.
+  return createHash("sha256").update(`${ip}|${env("SUPABASE_SERVICE_ROLE_KEY")}`).digest("hex");
 }
 
-export async function submitRequestAction(_: SubmitState, fd: FormData): Promise<SubmitState> {
-  const user = await requireRequesterUser();
-  const values = { name: str(fd, "name"), date: str(fd, "date"), reason: str(fd, "reason") };
-  if (!rateLimit(`submit:${user.id}`, 20, 60 * 60_000)) return { status: "error", message: "rate_limited", values };
-  try {
-    const res = submitRequest(getDeps(), user, values, str(fd, "key"));
-    if (!res.ok) return { status: "error", errors: res.errors, values };
-    return { status: "success" };
-  } catch (e) {
-    if (e instanceof AppError) return { status: "error", message: e.code, values };
-    throw e;
+export async function submitRequest(_prev: FormState, form: FormData): Promise<FormState> {
+  const raw = (key: string) => (typeof form.get(key) === "string" ? (form.get(key) as string) : "");
+  const values = { name: raw("name"), date: raw("date"), reason: raw("reason") };
+
+  // Honeypot: real people never see or fill this field. Pretend success so bots learn nothing.
+  if (raw("website")) return { status: "ok" };
+
+  const parsed = parseRequest(form);
+  if ("error" in parsed) return { status: "error", message: parsed.error, values };
+
+  const ipHash = await clientIpHash();
+  if (ipHash) {
+    const since = new Date(Date.now() - 3_600_000).toISOString();
+    if ((await countFromIpSince(ipHash, since)) >= MAX_PER_IP_PER_HOUR) {
+      return { status: "error", message: "נשלחו יותר מדי בקשות. נסו שוב מאוחר יותר.", values };
+    }
   }
-}
-
-// ---------- admin ----------
-function fail(e: unknown, back: string): never {
-  if (e instanceof AppError) redirect(`${back}?n=${e.code}`);
-  if (e instanceof GoogleError) redirect(`${back}?n=google_error`);
-  throw e;
-}
-
-async function adminGate(back: string) {
-  const admin = await requireAdminUser();
-  if (!rateLimit(`admin:${admin.id}`, 60, 60_000)) redirect(`${back}?n=rate_limited`);
-  return admin;
-}
-
-export async function acceptAction(fd: FormData) {
-  const id = str(fd, "id");
-  const back = `/admin/requests/${encodeURIComponent(id)}`;
-  const admin = await adminGate(back);
-  const deps = getDeps();
-  let note = "accepted_unsynced";
-  try {
-    acceptRequest(deps, admin, id);
-    const outcome = await processSync(deps, id);
-    note = outcome === "synced" ? "accepted_synced" : outcome === "busy" ? "accepted_busy" : "accepted_unsynced";
-  } catch (e) {
-    fail(e, back);
+  if ((await countByStatus()).pending >= MAX_PENDING) {
+    return { status: "error", message: "המערכת עמוסה כרגע. נסו שוב מאוחר יותר.", values };
   }
-  redirect(`${back}?n=${note}`);
+
+  await createRequest(parsed.value, ipHash);
+  return { status: "ok" };
 }
 
-export async function declineAction(fd: FormData) {
-  const id = str(fd, "id");
-  const back = `/admin/requests/${encodeURIComponent(id)}`;
-  const admin = await adminGate(back);
-  try {
-    declineRequest(getDeps(), admin, id, str(fd, "explanation"));
-  } catch (e) {
-    fail(e, back);
+// ---- Owner actions. Each one re-checks the session itself: never trust the page that rendered the form.
+
+async function requireOwner() {
+  const owner = await getOwner();
+  if (!owner) redirect("/admin");
+  return owner;
+}
+
+/** Redirect back to the admin view the form came from, with a notice code. */
+function backTo(form: FormData, notice: string): never {
+  const raw = form.get("back");
+  const base = typeof raw === "string" && /^\/admin(\?|$)/.test(raw) ? raw : "/admin";
+  const url = new URL(base, "http://local");
+  url.searchParams.set("n", notice);
+  redirect(url.pathname + url.search);
+}
+
+function idOf(form: FormData): string | null {
+  const id = form.get("id");
+  return typeof id === "string" && UUID.test(id) ? id : null;
+}
+
+async function addToCalendar(refreshToken: string, request: Req) {
+  const token = await accessToken(refreshToken);
+  await insertEvent(token, { id: eventId(request.id), name: request.name, date: request.date });
+  await markEventAdded(request.id);
+}
+
+export async function decide(form: FormData) {
+  const owner = await requireOwner();
+  const id = idOf(form);
+  const decision = form.get("decision");
+  if (!id || (decision !== "accept" && decision !== "decline")) backTo(form, "stale");
+
+  if (decision === "decline") {
+    backTo(form, (await transition(id, ["pending"], "declined")) ? "declined" : "stale");
   }
-  redirect(`${back}?n=declined`);
-}
 
-export async function retrySyncAction(fd: FormData) {
-  const id = str(fd, "id");
-  const back = str(fd, "from") === "settings" ? "/admin/settings" : `/admin/requests/${encodeURIComponent(id)}`;
-  const admin = await adminGate(back);
-  let note = "retry_failed";
+  const accepted = await transition(id, ["pending"], "accepted");
+  if (!accepted) backTo(form, "stale");
+  let added = true;
   try {
-    const out = await retrySync(getDeps(), admin, id);
-    note = out === "synced" || out === "noop" ? "retry_synced" : out === "busy" ? "retry_busy" : "retry_failed";
-  } catch (e) {
-    fail(e, back);
+    await addToCalendar(owner.refreshToken, accepted);
+  } catch (error) {
+    console.error("Calendar insert failed", error);
+    added = false;
   }
-  redirect(`${back}?n=${note}`);
+  backTo(form, added ? "accepted" : "accepted_no_event");
 }
 
-export interface ConnectState {
-  url?: string;
-}
+export async function addEvent(form: FormData) {
+  const owner = await requireOwner();
+  const id = idOf(form);
+  const request = id ? await getRequest(id) : null;
+  if (!request || request.status !== "accepted") backTo(form, "stale");
 
-/** Returns the Google consent URL; the client performs a full-page navigation to it (it leaves the app). */
-export async function connectGoogleAction(): Promise<ConnectState> {
-  const admin = await adminGate("/admin/settings");
-  const { url } = startConnect(getDeps(), admin);
-  return { url };
-}
-
-export async function disconnectGoogleAction() {
-  const admin = await adminGate("/admin/settings");
-  await disconnect(getDeps(), admin);
-  redirect("/admin/settings?n=disconnected");
-}
-
-export async function selectCalendarAction(fd: FormData) {
-  const admin = await adminGate("/admin/settings");
+  let added = true;
   try {
-    await selectCalendar(getDeps(), admin, str(fd, "calendarId"));
-  } catch (e) {
-    if (e instanceof AppError && e.code === "invalid") redirect("/admin/settings?n=calendar_invalid");
-    log("calendar.select_failed");
-    fail(e, "/admin/settings");
+    await addToCalendar(owner.refreshToken, request);
+  } catch (error) {
+    console.error("Calendar insert failed", error);
+    added = false;
   }
-  redirect("/admin/settings?n=calendar_selected");
+  backTo(form, added ? "event_added" : "event_failed");
+}
+
+export async function undo(form: FormData) {
+  const owner = await requireOwner();
+  const id = idOf(form);
+  const request = id ? await getRequest(id) : null;
+  if (!request || request.status === "pending") backTo(form, "stale");
+
+  if (request.status === "accepted") {
+    // Remove the calendar event first. If that fails the request stays accepted, so the
+    // calendar and the list never disagree. (Also runs when event_added is false, in case an
+    // earlier insert succeeded but its bookkeeping failed; deleting a missing event is fine.)
+    try {
+      await deleteEvent(await accessToken(owner.refreshToken), eventId(request.id));
+    } catch (error) {
+      console.error("Calendar delete failed", error);
+      backTo(form, "undo_failed");
+    }
+  }
+  backTo(form, (await transition(request.id, [request.status], "pending")) ? "undone" : "stale");
+}
+
+export async function deleteMany(form: FormData) {
+  await requireOwner();
+  const ids = form.getAll("ids").filter((id): id is string => typeof id === "string" && UUID.test(id));
+  if (ids.length === 0) backTo(form, "none_selected");
+  await removeRequests(ids);
+  backTo(form, "deleted");
+}
+
+export async function logout() {
+  await endSession();
+  redirect("/admin");
 }
