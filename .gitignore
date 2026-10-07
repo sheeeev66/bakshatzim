@@ -7,3 +7,12 @@ test-results/
 playwright-report/
 next-env.d.ts
 tsconfig.tsbuildinfo
+# local PGlite database files left over from the old local-dev setup
+data/
+# Vercel CLI link/config
+.vercel/
+# log files from dev servers and package managers
+*.log
+# OS junk
+.DS_Store
+Thumbs.db
