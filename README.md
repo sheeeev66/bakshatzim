@@ -42,7 +42,41 @@ npm run dev     # http://localhost:3000
 
 ## Deploy to Vercel
 
-Import the repo, set the same five variables, deploy, and make sure `https://<your-domain>/api/auth/callback` is in the Google client's redirect URIs. Preview deployments have different domains; sign in on the production domain (or add each preview URL to Google).
+To run your own copy, you need free accounts on GitHub, Vercel, Supabase and Google Cloud.
+
+**1. Fork and import.** Fork this repo on GitHub. In Vercel, click *Add New → Project*, pick your fork, and keep the detected Next.js settings. Don't deploy yet (or let the first deploy fail; it needs the variables below).
+
+**2. Create the database.** In Supabase, create a project, then open *SQL Editor* and run [`supabase/schema.sql`](supabase/schema.sql). Copy the project URL and the `service_role` key from *Project Settings → API*.
+
+**3. Set the environment variables.** In Vercel, open *Project → Settings → Environment Variables* and add all five for the Production environment:
+
+| Variable | Value |
+|---|---|
+| `SUPABASE_URL` | your Supabase project URL |
+| `SUPABASE_SERVICE_ROLE_KEY` | the `service_role` key (keep it secret) |
+| `GOOGLE_CLIENT_ID` | from step 4 |
+| `GOOGLE_CLIENT_SECRET` | from step 4 |
+| `OWNER_EMAIL` | the Google account that will manage requests |
+
+If you don't have the Google values yet, deploy first to get your domain, then come back to add them.
+
+**4. Set up Google.** In Google Cloud Console, follow the *Google* step from [Run it locally](#run-it-locally), and add this **Authorized redirect URI** using your Vercel production domain:
+
+```
+https://<your-domain>.vercel.app/api/auth/callback
+```
+
+Also add `OWNER_EMAIL` under *OAuth consent screen → Test users*.
+
+**5. Deploy.** Click *Deploy* in Vercel (or *Redeploy* if it already ran). Environment variable changes only apply to new deployments, so always redeploy after editing them.
+
+**6. Check it.** Open your domain, submit a request, sign in at `/admin`, accept it, and confirm the event shows up in your calendar.
+
+Troubleshooting:
+- **"Access blocked: ... has not completed the Google verification process"**: the account signing in isn't listed under *Test users* in the OAuth consent screen. Add it there. Changing `OWNER_EMAIL` alone is not enough; Google checks its own list first.
+- **`redirect_uri_mismatch`**: the redirect URI in Google must match the domain you opened the app on exactly, including `https://` and no trailing slash.
+- **Preview deployments** have different domains. Sign in on the production domain, or add each preview URL to Google's redirect URIs.
+- **Custom domain**: add its `/api/auth/callback` URL to Google as well.
 
 ## How it is built
 
