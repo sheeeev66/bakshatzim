@@ -85,7 +85,7 @@ function idOf(form: FormData): string | null {
 
 async function addToCalendar(refreshToken: string, request: Req) {
   const token = await accessToken(refreshToken);
-  await insertEvent(token, { id: eventId(request.id), name: request.name, date: request.date });
+  await insertEvent(token, { id: eventId(request.id), name: request.name, date: request.date, reason: request.reason }); // Pass the reason so it is saved as the event description.
   await markEventAdded(request.id);
 }
 

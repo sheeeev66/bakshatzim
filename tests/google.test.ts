@@ -113,9 +113,9 @@ describe("eventId", () => {
 });
 
 describe("insertEvent", () => {
-  const event = { id: "bkabc", name: "דנה", date: "2026-12-31" };
+  const event = { id: "bkabc", name: "דנה", date: "2026-12-31", reason: "סיבה" }; // Includes the reason saved as the description.
 
-  it("creates an all-day event ending the next day, without leaking the reason", async () => {
+  it("creates an all-day event ending the next day, with the reason as its description", async () => {
     responses.push(json(200, {}));
     await insertEvent("TOK", event);
     expect(calls).toHaveLength(1);
@@ -124,14 +124,16 @@ describe("insertEvent", () => {
     expect(JSON.parse(calls[0].body!)).toEqual({
       id: "bkabc",
       summary: "בקש״צ — דנה",
+      description: "סיבה", // The reason must reach the calendar event.
       start: { date: "2026-12-31" },
       end: { date: "2027-01-01" },
     });
   });
-  it("treats an existing live event as success (retry is idempotent)", async () => {
-    responses.push(json(409, {}), json(200, { status: "confirmed" }));
+  it("rewrites an existing live event so it gets the description (retry is idempotent)", async () => {
+    responses.push(json(409, {}), json(200, { status: "confirmed" }), json(200, {}));
     await insertEvent("TOK", event);
-    expect(calls.map((c) => c.method)).toEqual(["POST", "GET"]);
+    expect(calls.map((c) => c.method)).toEqual(["POST", "GET", "PUT"]);
+    expect(JSON.parse(calls[2].body!).description).toBe("סיבה");
   });
   it("restores an event that was deleted earlier, instead of silently doing nothing", async () => {
     responses.push(json(409, {}), json(200, { status: "cancelled" }), json(200, {}));

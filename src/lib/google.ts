@@ -85,10 +85,11 @@ const authHeaders = (token: string) => ({
   "content-type": "application/json",
 });
 
-export async function insertEvent(token: string, event: { id: string; name: string; date: string }) {
+export async function insertEvent(token: string, event: { id: string; name: string; date: string; reason: string }) {
   const body = {
     id: event.id,
     summary: `בקש״צ — ${event.name}`,
+    description: event.reason, // The request's reason becomes the calendar event description.
     start: { date: event.date },
     end: { date: addDays(event.date, 1) },
   };
@@ -100,7 +101,7 @@ export async function insertEvent(token: string, event: { id: string; name: stri
   // and Google keeps the id reserved, in which case it must be restored, not re-created.
   const existing = await fetch(`${EVENTS_URL}/${event.id}`, { headers: authHeaders(token) });
   if (!existing.ok) await fail(existing, "Event lookup");
-  if (((await existing.json()) as { status?: string }).status !== "cancelled") return;
+  // Always rewrite the event (restoring it if cancelled) so events created earlier without a description get one.
   const restored = await fetch(`${EVENTS_URL}/${event.id}`, {
     method: "PUT",
     headers: authHeaders(token),

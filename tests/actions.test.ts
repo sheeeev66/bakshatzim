@@ -170,7 +170,7 @@ describeDb("server actions (real Postgres, Google faked)", () => {
       expect(to).toBe("/admin?status=pending&q=%D7%93&n=accepted");
       expect(await row(id)).toMatchObject({ status: "accepted", event_added: true });
       expect(accessToken).toHaveBeenCalledWith("REFRESH");
-      expect(insertEvent).toHaveBeenCalledWith("ACCESS", { id: google.eventId(id), name: "דנה", date: "2026-07-01" });
+      expect(insertEvent).toHaveBeenCalledWith("ACCESS", { id: google.eventId(id), name: "דנה", date: "2026-07-01", reason: "סיבה" });
     });
     it("accept: keeps it accepted but flags the missing event when Google fails", async () => {
       const id = await seed();
@@ -236,7 +236,7 @@ describeDb("server actions (real Postgres, Google faked)", () => {
       const id = await seed({ status: "accepted", event_added: false });
       expect(await redirected(() => actions.addEvent(form({ id })))).toBe("/admin?n=event_added");
       expect((await row(id)).event_added).toBe(true);
-      expect(insertEvent).toHaveBeenCalledWith("ACCESS", { id: google.eventId(id), name: "דנה", date: "2026-07-01" });
+      expect(insertEvent).toHaveBeenCalledWith("ACCESS", { id: google.eventId(id), name: "דנה", date: "2026-07-01", reason: "סיבה" });
     });
     it("can fail and then succeed on retry", async () => {
       const id = await seed({ status: "accepted" });
