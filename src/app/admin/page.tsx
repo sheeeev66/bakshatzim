@@ -54,20 +54,21 @@ export default async function Admin({ searchParams }: { searchParams: Search }) 
   if (!owner) {
     return (
       <main id="main" className="page narrow">
-        <header className="top">
-          <div className="brand">
-            <span className="brand-mark">
-              <Icon name="shield" size={22} /> {/* Shield signals a protected area. */}
+        <header className="bar">
+          <span className="logo">
+            <span className="logo-mark">
+              <Icon name="shield" size={20} /> {/* Shield signals a protected area. */}
             </span>
-            <h1>ניהול בקשות</h1>
-          </div>
-          <Link href="/" className="muted-link">
+            בקש״צ
+          </span>
+          <Link href="/" className="pill-link">
             לטופס הבקשה
           </Link>
         </header>
+        <h1 style={{ marginBottom: "1.25rem" }}>ניהול בקשות</h1>
         {notice && <Notice tone={notice.tone} text={notice.text} role="alert" />}
-        <section className="card stack">
-          <p>יש להתחבר עם חשבון Google של המנהל.</p>
+        <section className="panel stack">
+          <p className="lead">יש להתחבר עם חשבון Google של המנהל.</p>
           {/* A plain link, not next/link: this must be a full navigation to the Google redirect. */}
           <a className="btn primary" href="/api/auth/google">
             התחברות עם Google
@@ -105,30 +106,41 @@ export default async function Admin({ searchParams }: { searchParams: Search }) 
 
   return (
     <main id="main" className="page">
-      <header className="top">
-        <div className="brand">
-          <span className="brand-mark">
-            <Icon name="calendar" size={22} />
+      <header className="bar">
+        <span className="logo">
+          <span className="logo-mark">
+            <Icon name="calendar" size={20} />
           </span>
-          <h1>ניהול בקשות</h1>
+          בקש״צ
+        </span>
+        <div style={{ display: "flex", gap: ".5rem", alignItems: "center" }}>
+          <Link href="/" className="pill-link">
+            לטופס הבקשה
+          </Link>
+          <form action={logout}>
+            <button className="btn quiet">
+              <Icon name="logout" />
+              התנתקות
+            </button>
+          </form>
         </div>
-        <form action={logout}>
-          <button className="btn quiet">
-            <Icon name="logout" />
-            התנתקות
-          </button>
-        </form>
       </header>
+
+      <div className="admin-head">
+        <h1>ניהול בקשות</h1>
+      </div>
 
       {notice && <Notice tone={notice.tone} text={notice.text} role="status" />}
       {conflictCheckFailed && (
         <Notice tone="warn" text="לא הצלחנו לבדוק התנגשויות ביומן. אפשר להמשיך, אבל כדאי להציץ ביומן." role="status" />
       )}
 
-      <nav className="tabs" aria-label="סטטוס בקשות">
+      {/* Status tiles: a big number per status, doubling as the navigation between lists. */}
+      <nav className="tiles" aria-label="סטטוס בקשות">
         {STATUSES.map((s) => (
-          <Link key={s} href={tabHref(s)} aria-current={s === status ? "page" : undefined} className="tab">
-            {TAB_LABEL[s]} <span className="count">{counts[s]}</span>
+          <Link key={s} href={tabHref(s)} aria-current={s === status ? "page" : undefined} className="tile">
+            <span className="n">{counts[s]}</span>
+            <span className="l">{TAB_LABEL[s]}</span>
           </Link>
         ))}
       </nav>
@@ -157,10 +169,15 @@ export default async function Admin({ searchParams }: { searchParams: Search }) 
         </div>
       ) : (
         <>
-          <form id="bulk" action={deleteMany}>
-            <input type="hidden" name="back" value={back} />
-          </form>
-          <BulkBar formId="bulk" />
+          {/* Deleting is only offered for handled requests; pending ones must be accepted or declined first. */}
+          {status !== "pending" && (
+            <>
+              <form id="bulk" action={deleteMany}>
+                <input type="hidden" name="back" value={back} />
+              </form>
+              <BulkBar formId="bulk" />
+            </>
+          )}
           {rows.length >= LIST_LIMIT && (
             <Notice tone="warn" text={`מוצגות ${LIST_LIMIT} הבקשות הראשונות בלבד. אפשר למחוק ישנות כדי לראות עוד.`} />
           )}
@@ -196,6 +213,11 @@ function Flag({ text }: { text: string }) {
 }
 
 function Card({ r, back, duplicate, conflict }: { r: Req; back: string; duplicate: boolean; conflict: number }) {
+  // Split the date into parts for the date block (UTC so the day never shifts with the viewer's time zone).
+  const when = new Date(`${r.date}T00:00:00Z`); // The request date as a Date.
+  const day = when.getUTCDate(); // 1-31.
+  const month = when.toLocaleDateString("he-IL", { timeZone: "UTC", month: "long" }); // e.g. "נובמבר".
+  const weekday = when.toLocaleDateString("he-IL", { timeZone: "UTC", weekday: "long" }); // e.g. "יום שלישי".
   const hidden = (
     <>
       <input type="hidden" name="id" value={r.id} />
@@ -203,31 +225,40 @@ function Card({ r, back, duplicate, conflict }: { r: Req; back: string; duplicat
     </>
   );
   return (
-    <li className="card request">
-      <div className="head">
-        <label className="check">
-          <input type="checkbox" name="ids" value={r.id} form="bulk" />
-          <span className="sr-only">בחירת הבקשה של {r.name}</span>
-        </label>
-        <h2>{r.name}</h2>
-        <span className={`badge ${r.status}`}>{TAB_LABEL[r.status]}</span>
+    <li className="request">
+      {/* Calendar-leaf date block: the date is the thing the admin scans for. */}
+      <div className="datebox">
+        <span className="sr-only">{formatDate(r.date)}</span>
+        <span className="day" aria-hidden="true">{day}</span>
+        <span className="mon" aria-hidden="true">{month}</span>
+        <span className="wk" aria-hidden="true">{weekday}</span>
       </div>
-      <p className="date">
-        <Icon name="calendar" />
-        {formatDate(r.date)}
-      </p>
-      <p className="reason">{r.reason}</p>
 
-      {duplicate && <Flag text="כבר אושרה בקשה אחרת לתאריך הזה." />}
-      {conflict > 0 && (
-        <Flag text={`${conflict === 1 ? "יש אירוע אחד ביומן" : `יש ${conflict} אירועים ביומן`} בתאריך הזה.`} />
-      )}
-      {r.status === "accepted" && !r.event_added && <Flag text="האירוע עדיין לא נוסף ליומן." />}
-      {r.status === "accepted" && r.event_added && (
-        <p className="ok-line">
-          <Icon name="check" /> נוסף ליומן
-        </p>
-      )}
+      <div className="body">
+        <div className="head">
+          {/* The selection checkbox only exists where bulk delete does (accepted/declined lists). */}
+          {r.status !== "pending" && (
+            <label className="check">
+              <input type="checkbox" name="ids" value={r.id} form="bulk" />
+              <span className="sr-only">בחירת הבקשה של {r.name}</span>
+            </label>
+          )}
+          <h2>{r.name}</h2>
+          <span className={`badge ${r.status}`}>{TAB_LABEL[r.status]}</span>
+        </div>
+        <p className="reason">{r.reason}</p>
+
+        {duplicate && <Flag text="כבר אושרה בקשה אחרת לתאריך הזה." />}
+        {conflict > 0 && (
+          <Flag text={`${conflict === 1 ? "יש אירוע אחד ביומן" : `יש ${conflict} אירועים ביומן`} בתאריך הזה.`} />
+        )}
+        {r.status === "accepted" && !r.event_added && <Flag text="האירוע עדיין לא נוסף ליומן." />}
+        {r.status === "accepted" && r.event_added && (
+          <p className="ok-line">
+            <Icon name="check" /> נוסף ליומן
+          </p>
+        )}
+      </div>
 
       <div className="actions">
         {r.status === "pending" && (
@@ -235,7 +266,7 @@ function Card({ r, back, duplicate, conflict }: { r: Req; back: string; duplicat
             <form action={decide}>
               {hidden}
               <input type="hidden" name="decision" value="accept" />
-              <SubmitButton className="btn primary">אישור</SubmitButton>
+              <SubmitButton className="btn go">אישור</SubmitButton>
             </form>
             <form action={decide}>
               {hidden}
@@ -244,10 +275,14 @@ function Card({ r, back, duplicate, conflict }: { r: Req; back: string; duplicat
             </form>
           </>
         )}
-        {r.status === "accepted" && !r.event_added && (
+        {/* Always offered on accepted requests: primary when the event is missing, a quiet re-sync once it exists
+            (the server restores an event deleted from Google Calendar, and does nothing if it is already there). */}
+        {r.status === "accepted" && (
           <form action={addEvent}>
             {hidden}
-            <SubmitButton className="btn primary">הוספה ליומן</SubmitButton>
+            <SubmitButton className={r.event_added ? "btn" : "btn primary"}>
+              {r.event_added ? "הוספה מחדש ליומן" : "הוספה ליומן"}
+            </SubmitButton>
           </form>
         )}
         {r.status !== "pending" && (
