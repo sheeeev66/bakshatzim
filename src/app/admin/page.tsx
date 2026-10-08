@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { addEvent, decide, deleteMany, logout, undo } from "@/app/actions";
 import { BulkBar } from "@/components/BulkBar";
+import { Icon } from "@/components/Icon";
 import { SubmitButton } from "@/components/SubmitButton";
 import { formatDate, today } from "@/lib/dates";
 import { accessToken, conflictCounts } from "@/lib/google";
@@ -52,18 +53,19 @@ export default async function Admin({ searchParams }: { searchParams: Search }) 
 
   if (!owner) {
     return (
-      <main className="page narrow">
+      <main id="main" className="page narrow">
         <header className="top">
-          <h1>ניהול בקשות</h1>
+          <div className="brand">
+            <span className="brand-mark">
+              <Icon name="shield" size={22} /> {/* Shield signals a protected area. */}
+            </span>
+            <h1>ניהול בקשות</h1>
+          </div>
           <Link href="/" className="muted-link">
             לטופס הבקשה
           </Link>
         </header>
-        {notice && (
-          <div className={`notice ${notice.tone}`} role="alert">
-            {notice.text}
-          </div>
-        )}
+        {notice && <Notice tone={notice.tone} text={notice.text} role="alert" />}
         <section className="card stack">
           <p>יש להתחבר עם חשבון Google של המנהל.</p>
           {/* A plain link, not next/link: this must be a full navigation to the Google redirect. */}
@@ -102,23 +104,25 @@ export default async function Admin({ searchParams }: { searchParams: Search }) 
   const tabHref = (s: Status) => `/admin?${new URLSearchParams({ status: s, ...(search && { q: search }) })}`;
 
   return (
-    <main className="page">
+    <main id="main" className="page">
       <header className="top">
-        <h1>ניהול בקשות</h1>
+        <div className="brand">
+          <span className="brand-mark">
+            <Icon name="calendar" size={22} />
+          </span>
+          <h1>ניהול בקשות</h1>
+        </div>
         <form action={logout}>
-          <button className="btn quiet">התנתקות</button>
+          <button className="btn quiet">
+            <Icon name="logout" />
+            התנתקות
+          </button>
         </form>
       </header>
 
-      {notice && (
-        <div className={`notice ${notice.tone}`} role="status">
-          {notice.text}
-        </div>
-      )}
+      {notice && <Notice tone={notice.tone} text={notice.text} role="status" />}
       {conflictCheckFailed && (
-        <div className="notice warn" role="status">
-          לא הצלחנו לבדוק התנגשויות ביומן. אפשר להמשיך, אבל כדאי להציץ ביומן.
-        </div>
+        <Notice tone="warn" text="לא הצלחנו לבדוק התנגשויות ביומן. אפשר להמשיך, אבל כדאי להציץ ביומן." role="status" />
       )}
 
       <nav className="tabs" aria-label="סטטוס בקשות">
@@ -131,10 +135,13 @@ export default async function Admin({ searchParams }: { searchParams: Search }) 
 
       <form className="search" action="/admin" role="search">
         <input type="hidden" name="status" value={status} />
-        <label className="sr-only" htmlFor="q">
-          חיפוש לפי שם
-        </label>
-        <input id="q" name="q" type="search" defaultValue={search} placeholder="חיפוש לפי שם" maxLength={100} />
+        <div className="search-box">
+          <label className="sr-only" htmlFor="q">
+            חיפוש לפי שם
+          </label>
+          <Icon name="search" />
+          <input id="q" name="q" type="search" defaultValue={search} placeholder="חיפוש לפי שם" maxLength={100} />
+        </div>
         <button className="btn">חיפוש</button>
         {search && (
           <Link href={`/admin?status=${status}`} className="btn quiet">
@@ -144,7 +151,10 @@ export default async function Admin({ searchParams }: { searchParams: Search }) 
       </form>
 
       {rows.length === 0 ? (
-        <p className="empty">{search ? "לא נמצאו בקשות עם השם הזה." : EMPTY[status]}</p>
+        <div className="empty">
+          <Icon name="inbox" size={48} />
+          <p>{search ? "לא נמצאו בקשות עם השם הזה." : EMPTY[status]}</p>
+        </div>
       ) : (
         <>
           <form id="bulk" action={deleteMany}>
@@ -152,7 +162,7 @@ export default async function Admin({ searchParams }: { searchParams: Search }) 
           </form>
           <BulkBar formId="bulk" />
           {rows.length >= LIST_LIMIT && (
-            <div className="notice warn">מוצגות {LIST_LIMIT} הבקשות הראשונות בלבד. אפשר למחוק ישנות כדי לראות עוד.</div>
+            <Notice tone="warn" text={`מוצגות ${LIST_LIMIT} הבקשות הראשונות בלבד. אפשר למחוק ישנות כדי לראות עוד.`} />
           )}
           <ul className="list">
             {rows.map((r) => (
@@ -162,6 +172,26 @@ export default async function Admin({ searchParams }: { searchParams: Search }) 
         </>
       )}
     </main>
+  );
+}
+
+// A status banner: the icon pairs with colour so meaning never relies on colour alone.
+function Notice({ tone, text, role }: { tone: "ok" | "warn" | "err"; text: string; role?: "status" | "alert" }) {
+  return (
+    <div className={`notice ${tone}`} role={role}>
+      <Icon name={tone === "ok" ? "check" : tone === "warn" ? "info" : "alert"} />
+      <span>{text}</span>
+    </div>
+  );
+}
+
+// An inline advisory line on a request card.
+function Flag({ text }: { text: string }) {
+  return (
+    <p className="flag">
+      <Icon name="alert" />
+      <span>{text}</span>
+    </p>
   );
 }
 
@@ -182,15 +212,22 @@ function Card({ r, back, duplicate, conflict }: { r: Req; back: string; duplicat
         <h2>{r.name}</h2>
         <span className={`badge ${r.status}`}>{TAB_LABEL[r.status]}</span>
       </div>
-      <p className="date">{formatDate(r.date)}</p>
+      <p className="date">
+        <Icon name="calendar" />
+        {formatDate(r.date)}
+      </p>
       <p className="reason">{r.reason}</p>
 
-      {duplicate && <p className="flag">כבר אושרה בקשה אחרת לתאריך הזה.</p>}
+      {duplicate && <Flag text="כבר אושרה בקשה אחרת לתאריך הזה." />}
       {conflict > 0 && (
-        <p className="flag">{conflict === 1 ? "יש אירוע אחד ביומן" : `יש ${conflict} אירועים ביומן`} בתאריך הזה.</p>
+        <Flag text={`${conflict === 1 ? "יש אירוע אחד ביומן" : `יש ${conflict} אירועים ביומן`} בתאריך הזה.`} />
       )}
-      {r.status === "accepted" && !r.event_added && <p className="flag">האירוע עדיין לא נוסף ליומן.</p>}
-      {r.status === "accepted" && r.event_added && <p className="ok-line">נוסף ליומן ✓</p>}
+      {r.status === "accepted" && !r.event_added && <Flag text="האירוע עדיין לא נוסף ליומן." />}
+      {r.status === "accepted" && r.event_added && (
+        <p className="ok-line">
+          <Icon name="check" /> נוסף ליומן
+        </p>
+      )}
 
       <div className="actions">
         {r.status === "pending" && (
@@ -216,7 +253,10 @@ function Card({ r, back, duplicate, conflict }: { r: Req; back: string; duplicat
         {r.status !== "pending" && (
           <form action={undo}>
             {hidden}
-            <SubmitButton className="btn quiet">החזרה להמתנה</SubmitButton>
+            <SubmitButton className="btn quiet">
+              <Icon name="undo" />
+              החזרה להמתנה
+            </SubmitButton>
           </form>
         )}
       </div>
