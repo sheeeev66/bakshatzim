@@ -19,7 +19,7 @@ export default function Home() {
         </span>
         <Link href="/admin" className="pill-link">
           <Icon name="shield" size={16} />
-          כניסת מנהל
+          כניסת מפקד
         </Link>
       </header>
 

@@ -1,7 +1,7 @@
 {
   "name": "bakshatzim",
   "version": "1.0.0",
-  "description": "בקשות בקש״צ: טופס ציבורי, אישור/דחייה למנהל ויצירת אירוע ביומן Google",
+  "description": "בקשות בקש״צ: טופס ציבורי, אישור/דחייה למפקד ויצירת אירוע ביומן Google",
   "scripts": {
     "dev": "next dev",
     "build": "next build",
