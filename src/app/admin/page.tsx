@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { addEvent, decide, deleteMany, logout, undo } from "@/app/actions";
 import { BulkBar } from "@/components/BulkBar";
+import { SubmitButton } from "@/components/SubmitButton";
 import { formatDate, today } from "@/lib/dates";
 import { accessToken, conflictCounts } from "@/lib/google";
 import {
@@ -197,25 +198,25 @@ function Card({ r, back, duplicate, conflict }: { r: Req; back: string; duplicat
             <form action={decide}>
               {hidden}
               <input type="hidden" name="decision" value="accept" />
-              <button className="btn primary">אישור</button>
+              <SubmitButton className="btn primary">אישור</SubmitButton>
             </form>
             <form action={decide}>
               {hidden}
               <input type="hidden" name="decision" value="decline" />
-              <button className="btn">דחייה</button>
+              <SubmitButton className="btn">דחייה</SubmitButton>
             </form>
           </>
         )}
         {r.status === "accepted" && !r.event_added && (
           <form action={addEvent}>
             {hidden}
-            <button className="btn primary">הוספה ליומן</button>
+            <SubmitButton className="btn primary">הוספה ליומן</SubmitButton>
           </form>
         )}
         {r.status !== "pending" && (
           <form action={undo}>
             {hidden}
-            <button className="btn quiet">החזרה להמתנה</button>
+            <SubmitButton className="btn quiet">החזרה להמתנה</SubmitButton>
           </form>
         )}
       </div>

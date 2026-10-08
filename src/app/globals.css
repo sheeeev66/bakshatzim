@@ -96,6 +96,15 @@ input[type="checkbox"] { width: 1.25rem; height: 1.25rem; min-height: 0; padding
 .btn.quiet { border-color: transparent; background: transparent; color: var(--muted); }
 .btn:disabled { opacity: .6; cursor: progress; }
 
+/* Small ring spinner shown inside a button while its action runs; inherits the button's text colour. */
+.spinner {
+  width: 1em; height: 1em; margin-inline-end: .5rem; /* Sized to the text, with a gap before the label. */
+  border: 2px solid currentColor; border-top-color: transparent; border-radius: 50%; /* A ring with one gap. */
+  animation: spin .7s linear infinite; /* Continuous rotation. */
+}
+@keyframes spin { to { transform: rotate(360deg); } } /* One full turn per cycle. */
+@media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 2s; } } /* Slower for people who prefer less motion. */
+
 .notice { border-radius: 8px; padding: .75rem 1rem; margin-bottom: 1rem; }
 .notice.ok { background: var(--ok-bg); color: var(--ok-text); }
 .notice.warn { background: var(--warn-bg); color: var(--warn-text); }
