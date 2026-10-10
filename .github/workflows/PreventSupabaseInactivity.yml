@@ -11,6 +11,6 @@ jobs:
     steps:
       - name: Make an API request to Supabase
         run: |
-          curl -X GET ${{ secrets.SUPABASE_URL }} \
+          curl -X GET "${{ secrets.SUPABASE_URL }}/rest/v1/" \
           -H "apikey: ${{ secrets.SUPABASE_API_KEY }}" \
           -H "Authorization: Bearer ${{ secrets.SUPABASE_API_KEY }}"
