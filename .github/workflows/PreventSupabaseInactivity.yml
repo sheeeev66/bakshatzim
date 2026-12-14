@@ -2,15 +2,16 @@ name: Prevent Supabase Inactivity
 
 on:
   schedule:
-    - cron: '23 4 * * 0,3'  # Sundays and Wednesdays at 04:23 UTC (max 4-day gap, under Supabase's 7-day pause window)
+    - cron: '23 */8 * * *'  # 3 times a day; Supabase pauses free projects with too little real database activity over 7 days
   workflow_dispatch:  # Allows manual triggering
 
 jobs:
   ping-database:
     runs-on: ubuntu-latest
     steps:
-      - name: Make an API request to Supabase
+      - name: Read one row so Supabase counts real database activity
         run: |
-          curl -X GET "${{ secrets.SUPABASE_URL }}/rest/v1/" \
-          -H "apikey: ${{ secrets.SUPABASE_API_KEY }}" \
-          -H "Authorization: Bearer ${{ secrets.SUPABASE_API_KEY }}"
+          curl -fsS -o /dev/null \
+            "${{ secrets.SUPABASE_URL }}/rest/v1/requests?select=id&limit=1" \
+            -H "apikey: ${{ secrets.SUPABASE_API_KEY }}" \
+            -H "Authorization: Bearer ${{ secrets.SUPABASE_API_KEY }}"
